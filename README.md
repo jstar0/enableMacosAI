@@ -12,7 +12,7 @@ Foundation Models、ChatGPT 扩展)。
 sudo ./install.sh
 ```
 
-脚本自动完成:检查 SIP / Apple Silicon、**移除会杀死 PCC 的 `amfi_get_out_of_my_way` boot-arg**、
+脚本自动完成:检查 SIP / Apple Silicon、拒绝会杀死 PCC 的 `amfi_get_out_of_my_way` boot-arg、
 安装 kext + 配置开机自启、加载并刷新 Apple 智能守护进程。首次会提示你去
 「系统设置 → 隐私与安全性」点一次 **允许** 后重启。
 
@@ -22,7 +22,8 @@ sudo ./install.sh diagnose    # 一键诊断:把所有关键状态打成一段�
 sudo ./install.sh uninstall   # 卸载,恢复原始区域
 ```
 
-> 前提:SIP 已关闭(恢复模式里 `csrutil disable`)。脚本若检测到未关,会给出分步指引。
+> 前提:恢复模式执行 `csrutil enable --without kext`,并在 Startup Security Utility 选择
+> **Permissive Security**、允许用户管理内核扩展。本 fork 明确拒绝完整关闭 SIP。
 
 ## 原理
 
@@ -49,8 +50,9 @@ sudo ./install.sh uninstall   # 卸载,恢复原始区域
 
 ## 前置条件(Apple Silicon)
 
-1. **SIP 关闭 + Permissive 安全模式 + 允许第三方 kext** —— 恢复模式(1TR)里 `csrutil disable`
-   一条即可全设。
+1. **只关闭 kext 签名与其所需内核保护** —— 恢复模式(1TR)里执行
+   `csrutil enable --without kext`;同时选择 Permissive Security 并允许用户管理内核扩展。
+   文件系统、调试、DTrace、NVRAM、BaseSystem、boot-arg 与 Authenticated Root 保护必须保持开启。
 2. **AMFI 必须保持开启** —— `nvram boot-args` 里**不能**有 `amfi_get_out_of_my_way=1`。
    AMFI 一关,SEP 会拒绝给 Private Cloud Compute 出硬件证明(日志表现为
    `AppleKeyStore kIOReturnNotPermitted`),**云端 AI 全部失效**;端侧仍可用。
@@ -109,10 +111,10 @@ sudo /usr/libexec/PlistBuddy -c "Print :OS_ELIGIBILITY_DOMAIN_GREYMATTER:status"
 
 ### kext 没加载(`region` 仍是 CH)
 
-- **SIP 没关** → `csrutil status` 须为 disabled;没关就回恢复模式 `csrutil disable`;
+- **SIP 状态不对** → 回恢复模式执行 `csrutil enable --without kext`,不要完整关闭 SIP;
 - **没批准** → `kmutil load -p` 报 not approved → 系统设置 → 隐私与安全性 → **Allow** → 重启;
-- **`Authenticating extension failed: Bad code signature`** → 你处于 Reduced Security(部分关 SIP),
-  ad-hoc kext 不放行;**必须 Permissive(完整关 SIP)**,想 SIP-on 则需 Developer-ID 正经签名;
+- **`Authenticating extension failed: Bad code signature`** → 检查是否已选 Permissive Security、
+  允许用户管理内核扩展,并确认 `csrutil status` 精确符合 `without kext` 自定义状态;
 - **系统版本差异** → 太新/太旧的 macOS 可能验签或 KPI 不符,需用 `BUILD.md` 从源码重编。
 
 ### PCC 云端功能报错(写作工具语气改写 / 图乐园 / Reframe 等)
@@ -157,10 +159,9 @@ sudo kmutil unload -b com.local.RegionSpoof 2>/dev/null
 
 ## 已知边界(实测确认)
 
-- **SIP 必须保持关闭(Permissive)。** 本 kext 是 ad-hoc 签名;切到 Reduced Security(SIP 开)
-  会以 `Authenticating extension failed: Bad code signature` 拒绝它,区域退回 CH、AI 关闭。
-  要在 SIP 开启下使用,必须用 **Apple Developer ID($99/年)** 给 kext 正经签名后再走
-  Reduced Security。
+- **本 fork 只支持 `csrutil enable --without kext` + Permissive Security。** 它保留文件系统、
+  调试、DTrace、NVRAM、BaseSystem、boot-arg 与 Authenticated Root 保护,并拒绝完整关闭 SIP。
+  这仍然是全局安全例外,不是等价于完整 SIP 的方案。
 - **PCC 云端功能(语气改写 / 图乐园)依赖 AMFI 开启。** 切勿添加
   `amfi_get_out_of_my_way` boot-arg。
 - **"New Siri" 等候名单** 是 Apple 服务端分批下发,与本地改区域无关。

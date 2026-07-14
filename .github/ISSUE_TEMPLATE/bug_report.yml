@@ -16,7 +16,7 @@ body:
       options:
         - label: 我已经读过 README 的「故障排查」并照着试过了
           required: true
-        - label: 我的 SIP 已关闭（恢复模式里 `csrutil disable`），且 boot-args 里没有 `amfi_get_out_of_my_way`
+        - label: 我已执行 `csrutil enable --without kext`，且 boot-args 里没有禁用 AMFI 的参数
           required: true
   - type: textarea
     id: diagnose

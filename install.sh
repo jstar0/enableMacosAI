@@ -9,7 +9,6 @@
 #   sudo ./install.sh uninstall   卸载
 #
 set -uo pipefail
-AMFI_CHANGED=0
 
 # ───────── 输出辅助 ─────────
 if [ -t 1 ]; then
@@ -44,6 +43,7 @@ DIR="$(dirname "$SELF")"
 KEXT_SRC="$DIR/RegionSpoof.kext";              KEXT_DST="/Library/Extensions/RegionSpoof.kext"
 LOADER_SRC="$DIR/region-kext-load.sh";         LOADER_DST="/usr/local/bin/region-kext-load.sh"
 PLIST_SRC="$DIR/com.local.regionkext.plist";   PLIST_DST="/Library/LaunchDaemons/com.local.regionkext.plist"
+HASHES_SRC="$DIR/installed.sha256";            HASHES_DST="/usr/local/share/jstar-apple-ai/installed.sha256"
 KEXT_ID="com.local.RegionSpoof";  DAEMON="system/com.local.regionkext"
 ELIG="/private/var/db/eligibilityd/eligibility.plist"
 
@@ -51,8 +51,28 @@ ELIG="/private/var/db/eligibilityd/eligibility.plist"
 region_is_LL(){ ioreg -ard1 -c IOPlatformExpertDevice 2>/dev/null | plutil -p - 2>/dev/null | grep -q 4c4c2f41; }
 kext_loaded(){  kmutil showloaded --no-kernel-components 2>/dev/null | grep -qi regionspoof; }
 greymatter(){   /usr/libexec/PlistBuddy -c "Print :OS_ELIGIBILITY_DOMAIN_GREYMATTER:os_eligibility_answer_t" "$ELIG" 2>/dev/null; }
-sip_off(){      csrutil status 2>/dev/null | grep -qi disabled; }
-amfi_off(){     nvram boot-args 2>/dev/null | grep -q amfi_get_out_of_my_way; }
+sip_fully_disabled(){ csrutil status 2>/dev/null | grep -qi 'status: disabled'; }
+sip_supported(){
+  local csr required
+  csr="$(csrutil status 2>/dev/null || true)"
+  printf '%s\n' "$csr" | grep -qi 'Custom Configuration' || return 1
+  for required in \
+    'Kext Signing: disabled' \
+    'Kernel Integrity Protections: disabled' \
+    'Filesystem Protections: enabled' \
+    'Debugging Restrictions: enabled' \
+    'DTrace Restrictions: enabled' \
+    'NVRAM Protections: enabled' \
+    'BaseSystem Verification: enabled' \
+    'Boot-arg Restrictions: enabled' \
+    'Authenticated Root Requirement: enabled'; do
+    printf '%s\n' "$csr" | grep -Fq "$required" || return 1
+  done
+  csrutil authenticated-root status 2>/dev/null | grep -qi enabled
+}
+amfi_off(){
+  nvram boot-args 2>/dev/null | grep -Eq 'amfi_get_out_of_my_way|amfi=0x80|cs_enforcement_disable=1'
+}
 
 # ───────── AI 守护进程刷新 ─────────
 refresh_ai(){
@@ -64,6 +84,9 @@ refresh_ai(){
 
 # ───────── 装/启 LaunchDaemon(开机自动加载)─────────
 install_daemon(){
+  [ -f "$HASHES_SRC" ] || die "缺少 $HASHES_SRC,拒绝安装没有完整性清单的 payload。"
+  install -d -m 755 -o root -g wheel /usr/local/share/jstar-apple-ai
+  install -m 644 -o root -g wheel "$HASHES_SRC" "$HASHES_DST"
   [ -f "$LOADER_SRC" ] && { cp "$LOADER_SRC" "$LOADER_DST"; chown 0:0 "$LOADER_DST"; chmod 755 "$LOADER_DST"; }
   [ -f "$PLIST_SRC" ]  || { warn "缺少 LaunchDaemon 配置,跳过开机自启(kext 仍可手动加载)"; return; }
   cp "$PLIST_SRC" "$PLIST_DST"; chown 0:0 "$PLIST_DST"; chmod 644 "$PLIST_DST"
@@ -80,39 +103,37 @@ preflight(){
   [ -d "$KEXT_SRC" ] || die "找不到 $KEXT_SRC —— 请在项目目录里运行本脚本。"
   ok "项目文件就位"
 
-  if ! sip_off; then
-    err "SIP 仍开启 —— ad-hoc kext 无法加载。请先关 SIP:"
+  if ! sip_supported; then
+    if sip_fully_disabled; then
+      die "检测到完整关闭 SIP。本 fork 拒绝在该状态安装;请在恢复模式改为 csrutil enable --without kext。"
+    fi
+    err "当前 SIP 状态不符合最小例外策略。请在恢复模式执行:"
     hr
     cat <<'EOS'
   1. 苹果菜单 → 关机
   2. 长按电源键,直到出现「正在载入启动选项 / Loading startup options」
   3. 选项(Options)→ 继续 → 选账户 → 输密码
   4. 顶部菜单栏 → 实用工具 → 终端(Terminal)
-  5. 输入:  csrutil disable        (按提示 y / 验证身份)
-  6. 输入:  reboot
+  5. 输入:  csrutil enable --without kext
+  6. 在 Startup Security Utility 选择 Permissive Security,并允许用户管理内核扩展
+  7. 输入:  reboot
 然后重新运行本脚本。
 EOS
     exit 1
   fi
-  ok "SIP 已关闭(Permissive)"
+  ok "SIP 为受支持的 custom-without-kext 状态"
 
   # AMFI —— PCC 云端 AI 的命根子;关掉它 PCC 必死
-  if amfi_off; then
-    warn "boot-args 含 amfi_get_out_of_my_way —— 它会让 SEP 拒绝 PCC 证明,正在移除…"
-    local args new
-    args="$(nvram boot-args 2>/dev/null | sed 's/^boot-args[[:space:]]*//')"
-    new="$(printf '%s' "$args" | sed -E 's/amfi_get_out_of_my_way=[0-9]*//g' | xargs || true)"
-    if [ -z "$new" ]; then nvram -d boot-args 2>/dev/null || true; else nvram boot-args="$new" 2>/dev/null || true; fi
-    AMFI_CHANGED=1
-    ok "已移除(重启后 AMFI 恢复,PCC 才可用)"
-  else
-    ok "AMFI 已启用(PCC 云端可用)"
-  fi
+  amfi_off && die "检测到禁用 AMFI 的 boot-arg。本 fork 不会自动改 NVRAM;请先手动恢复 AMFI。"
+  ok "AMFI 未被 boot-args 禁用(PCC 云端可用)"
 }
 
 # ───────── 安装 ─────────
 do_install(){
   banner; preflight
+  [ -f "$DIR/payload.sha256" ] || die "缺少 payload.sha256,拒绝安装。"
+  (cd "$DIR" && shasum -a 256 -c payload.sha256 >/dev/null) || die "payload.sha256 校验失败"
+  ok "payload 校验通过"
   hr; info "复制文件到系统目录"
   rm -rf "$KEXT_DST"; cp -R "$KEXT_SRC" "$KEXT_DST"; chown -R 0:0 "$KEXT_DST"
   ok "kext → $KEXT_DST  (root:wheel)"
@@ -146,7 +167,6 @@ EOS
     ok "${W}Apple 智能已开启!${N}"
     echo "  • 端侧(校对/摘要/Genmoji/写作工具基础项):即刻可用"
     echo "  • PCC 云端(语气改写/图乐园):首次需等模型下完 + 证明池预热几分钟"
-    [ "$AMFI_CHANGED" = "1" ] && warn "你刚移除了 amfi boot-arg,请【重启一次】让 PCC 生效。"
   else
     warn "尚未完全就绪 —— 多半还需批准 kext 并重启,或模型仍在下载;稍后用 'sudo ./install.sh status' 复查。"
   fi
@@ -158,6 +178,7 @@ do_uninstall(){
   banner; hr; info "卸载 RegionSpoof"
   launchctl bootout "$DAEMON" >/dev/null 2>&1 || true
   rm -f "$PLIST_DST" "$LOADER_DST"
+  rm -rf /usr/local/share/jstar-apple-ai
   kmutil unload -b "$KEXT_ID" >/dev/null 2>&1 || true
   rm -rf "$KEXT_DST"
   ok "已移除 kext / LaunchDaemon / 加载脚本"
@@ -170,7 +191,7 @@ do_uninstall(){
 do_status(){
   [ "${1:-}" = "quiet" ] || banner
   hr; info "RegionSpoof 状态"
-  printf '  %-14s %s\n' "SIP:"          "$(sip_off && echo "${G}已关(Permissive)${N}" || echo "${R}开启(kext 无法加载)${N}")"
+  printf '  %-14s %s\n' "SIP:"          "$(sip_supported && echo "${G}custom without-kext${N}" || echo "${R}不符合最小例外策略${N}")"
   printf '  %-14s %s\n' "AMFI:"         "$(amfi_off && echo "${R}关闭(PCC 会失效!)${N}" || echo "${G}启用${N}")"
   printf '  %-14s %s\n' "region=LL/A:"  "$(region_is_LL && echo "${G}是${N}" || echo "${R}否(仍是 CH)${N}")"
   printf '  %-14s %s\n' "kext 已加载:"   "$(kext_loaded && echo "${G}是${N}" || echo "${R}否${N}")"
@@ -195,7 +216,7 @@ do_diagnose(){
   echo
 
   echo "## 安全状态"
-  echo "  SIP   : $(sip_off && echo '已关 disabled（正确）' || echo '⚠️ 未完全关闭——ad-hoc kext 加载不了')"
+  echo "  SIP   : $(sip_supported && echo 'custom without-kext（正确）' || echo '⚠️ 不符合最小例外策略')"
   csr="$(csrutil status 2>/dev/null)"; printf '%s\n' "$csr" | sed 's/^/        /'
   if amfi_off; then echo "  AMFI  : ⚠️ 关闭——PCC 云端必失效！boot-args 里有 amfi_get_out_of_my_way，删掉它"
   else echo "  AMFI  : 启用（正确，PCC 可用）"; fi

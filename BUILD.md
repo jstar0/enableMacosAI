@@ -25,17 +25,17 @@ xcrun clang++ -arch arm64e -isysroot "$SDK" -nostdlib -fapple-kext \
   -Xlinker -kext -lkmod -lkmodc++ -lcc_kext \
   -o /tmp/RegionSpoof /tmp/RegionSpoof.o /tmp/kmod_info.o
 
-# 4) 组装 bundle + ad-hoc 签名 + 改属主
+# 4) 组装 bundle + ad-hoc 签名
 rm -rf RegionSpoof.kext
 mkdir -p RegionSpoof.kext/Contents/MacOS
 cp src/Info.plist   RegionSpoof.kext/Contents/Info.plist
 cp /tmp/RegionSpoof RegionSpoof.kext/Contents/MacOS/RegionSpoof
-sudo codesign -f -s - RegionSpoof.kext
-sudo chown -R 0:0 RegionSpoof.kext
+codesign -f -s - RegionSpoof.kext
 ```
 
 编好后用 `sudo ./install.sh` 安装(安装 / 验证 / 卸载见 [README](README.md))。
 
 > 说明:`-fapple-kext -mkernel` 走 kext 专用 ABI;`-lkmod -lkmodc++ -lcc_kext` + `-Xlinker -kext`
-> 是 kext 必需的链接库。`codesign -s -` 是 ad-hoc 签名(因此**必须 Permissive / 完整关 SIP** 才能加载;
-> 想在 SIP-on 下用,把 `-s -` 换成你的 Developer-ID,并走 Reduced Security)。
+> 是 kext 必需的链接库。`codesign -s -` 是 ad-hoc 签名。本 fork 只支持恢复模式中的
+> `csrutil enable --without kext` + Permissive Security,并拒绝完整关闭 SIP。安装时再把 bundle
+> 设为 `root:wheel`;构建目录不需要 root 权限。
