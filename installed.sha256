@@ -1,4 +1,4 @@
 4c8077e14d93d647d667ceff8531f1e264adb4244a4f77bf27d9af48edd6d5a4  /Library/Extensions/RegionSpoof.kext/Contents/MacOS/RegionSpoof
 64eeca283cea53c4ce7a3d3dbfc15a510a68f5231e1f90a20a5de0c570793b21  /Library/Extensions/RegionSpoof.kext/Contents/Info.plist
-a6df21b9767c72072aec5f45b9abd99d3cc13ed89a2ce5b218ff1c03a8dada65  /usr/local/bin/region-kext-load.sh
+298be442e986cc79de7951b720ec3db56f356f8d66f68134834e096940b36433  /usr/local/bin/region-kext-load.sh
 46ff14c798ca2306bccd13edac3117cdebf669e3119a4232060feca51dfb0862  /Library/LaunchDaemons/com.local.regionkext.plist
